@@ -1,0 +1,11 @@
+{
+  "name": "dco-reviews",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Receives product reviews with photos or video and saves them as drafts in Shopify",
+  "main": "server.js",
+  "type": "commonjs",
+  "engines": { "node": ">=20" },
+  "scripts": { "start": "node server.js", "test": "node test.js" },
+  "dependencies": { "express": "^4.21.2", "multer": "^2.0.2" }
+}
