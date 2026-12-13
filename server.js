@@ -4,6 +4,9 @@ const multer = require('multer');
 
 const STORE = process.env.SHOPIFY_STORE || '';
 const TOKEN = process.env.SHOPIFY_ADMIN_TOKEN || '';
+const CLIENT_ID = process.env.SHOPIFY_CLIENT_ID || '';
+const CLIENT_SECRET = process.env.SHOPIFY_CLIENT_SECRET || '';
+const CONFIGURED = Boolean(STORE && (TOKEN || (CLIENT_ID && CLIENT_SECRET)));
 const API_VERSION = process.env.SHOPIFY_API_VERSION || '2026-01';
 const ORIGINS = (process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
 const TYPE = 'buyer_review';
@@ -28,7 +31,17 @@ app.use((req, res, next) => {
   next();
 });
 
-app.get('/', (req, res) => res.json({ ok: true, service: 'dco-reviews', configured: Boolean(STORE && TOKEN) }));
+// lets the store owner confirm the key works, without showing it
+app.get('/check', async (req, res) => {
+  try {
+    const d = await gql('{ shop { name } }');
+    res.json({ ok: true, shop: d.shop.name });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message.slice(0, 120) });
+  }
+});
+
+app.get('/', (req, res) => res.json({ ok: true, service: 'dco-reviews', configured: CONFIGURED }));
 
 // at most 5 reviews per hour from one address
 const hits = new Map();
@@ -47,12 +60,30 @@ const upload = multer({
   limits: { fileSize: MAX_VIDEO_BYTES, files: MAX_IMAGES + 1, fields: 20, fieldSize: 20000 },
 });
 
+// the store's app gives short-lived keys: ask for one and keep it until shortly before it ends
+let cached = { token: '', until: 0 };
+async function accessToken() {
+  if (TOKEN) return TOKEN;
+  if (cached.token && Date.now() < cached.until) return cached.token;
+  const r = await fetch(`https://${STORE}/admin/oauth/access_token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'client_credentials', client_id: CLIENT_ID, client_secret: CLIENT_SECRET }),
+  });
+  const j = await r.json().catch(() => null);
+  if (!r.ok || !j || !j.access_token) throw new Error('Could not get a store key: ' + r.status);
+  cached = { token: j.access_token, until: Date.now() + Math.max(60, (j.expires_in || 3600) - 300) * 1000 };
+  return cached.token;
+}
+
 async function gql(query, variables) {
+  const token = await accessToken();
   const r = await fetch(`https://${STORE}/admin/api/${API_VERSION}/graphql.json`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': TOKEN },
+    headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': token },
     body: JSON.stringify({ query, variables }),
   });
+  if (r.status === 401) cached = { token: '', until: 0 };
   const j = await r.json().catch(() => null);
   if (!r.ok || !j || j.errors) throw new Error('Shopify request failed: ' + r.status + ' ' + JSON.stringify(j && j.errors).slice(0, 300));
   return j.data;
@@ -124,7 +155,7 @@ app.post('/reviews', (req, res) => {
       return res.status(400).json({ ok: false, error: msg });
     }
     try {
-      if (!STORE || !TOKEN) return res.status(503).json({ ok: false, error: 'Reviews are not set up yet.' });
+      if (!CONFIGURED) return res.status(503).json({ ok: false, error: 'Reviews are not set up yet.' });
       const v = validate(req.body || {}, req.files);
       if (v.spam) return res.json({ ok: true });
       if (v.error) return res.status(400).json({ ok: false, error: v.error });
