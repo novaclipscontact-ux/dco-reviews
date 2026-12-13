@@ -37,7 +37,7 @@ app.get('/check', async (req, res) => {
     const d = await gql('{ shop { name } }');
     res.json({ ok: true, shop: d.shop.name });
   } catch (e) {
-    res.status(500).json({ ok: false, error: e.message.slice(0, 120) });
+    res.status(500).json({ ok: false, error: e.message.slice(0, 260) });
   }
 });
 
@@ -70,8 +70,13 @@ async function accessToken() {
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'client_credentials', client_id: CLIENT_ID, client_secret: CLIENT_SECRET }),
   });
-  const j = await r.json().catch(() => null);
-  if (!r.ok || !j || !j.access_token) throw new Error('Could not get a store key: ' + r.status);
+  const raw = await r.text();
+  let j = null;
+  try { j = JSON.parse(raw); } catch (e) { j = null; }
+  if (!r.ok || !j || !j.access_token) {
+    const why = j ? [j.error, j.error_description].filter(Boolean).join(' - ') : raw.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+    throw new Error('Could not get a store key: ' + r.status + ' ' + String(why).slice(0, 160) + ' (secret length ' + CLIENT_SECRET.length + ')');
+  }
   cached = { token: j.access_token, until: Date.now() + Math.max(60, (j.expires_in || 3600) - 300) * 1000 };
   return cached.token;
 }
